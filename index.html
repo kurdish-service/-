@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ku" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>تەماشەکرنا کامیرێ (PeerJS + TURN)</title>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+  <style>
+    body { margin: 0; background: #0f172a; color: #fff; font-family: sans-serif; text-align: center; padding: 15px; }
+    button { padding: 11px 16px; margin: 5px; border-radius: 10px; border: none; font-size: 15px; color: #fff; cursor: pointer; }
+    .btn-go { background: #16a34a; }
+    .btn-flip { background: #2563eb; }
+    .btn-stop { background: #dc2626; }
+    .btn-sound { background: #d97706; display: none; }
+    video { width: 100%; max-width: 800px; margin-top: 12px; border-radius: 14px; background: #000; }
+    #status { color: #38bdf8; margin: 10px; font-size: 16px; }
+  </style>
+</head>
+<body>
+
+  <h2>📹 کامیرا چاڤدێریێ (ڕاستەوخۆ)</h2>
+  <button class="btn-go" onclick="connectCam()">▶ ڤەکرن / دوبارە گرێدان</button>
+  <button class="btn-flip" onclick="flipCam()">🔄 گوهۆڕینا کامیرێ</button>
+  <button class="btn-stop" onclick="stopCam()">⏹ گرتن</button>
+  <button class="btn-sound" id="soundBtn" onclick="unmute()">🔊 دەنگی ڤەکە</button>
+
+  <p id="status">ل هیڤیا گرێدانێ یە...</p>
+  <video id="remoteVideo" autoplay playsinline controls></video>
+
+  <script>
+    const CAM_ID = "kurd-cam-9988";
+    const PIN = "1234";
+
+    const ICE = {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" },
+        { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
+        { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
+      ]
+    };
+
+    const statusEl = document.getElementById("status");
+    const videoEl = document.getElementById("remoteVideo");
+    const soundBtn = document.getElementById("soundBtn");
+    let peer = null, conn = null, pingTimer = null, facing = "environment", manualStop = false;
+
+    function connectCam() {
+      manualStop = false;
+      stopTimers();
+      if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
+      statusEl.innerText = "🟡 گرێدان ب سێرڤەری و هشیارکرنا کامیرێ...";
+
+      peer = new Peer({ config: ICE });
+
+      peer.on("call", (call) => {
+        call.answer();
+        call.on("stream", (remoteStream) => {
+          statusEl.innerText = "🟢 بەخشێ راستەوخۆ یێ کار دکەت!";
+          if (videoEl.srcObject !== remoteStream) videoEl.srcObject = remoteStream;
+          videoEl.play().catch(() => {
+            videoEl.muted = true;
+            videoEl.play().catch(() => {});
+            soundBtn.style.display = "inline-block";
+          });
+        });
+      });
+
+      peer.on("open", () => {
+        conn = peer.connect(CAM_ID, { reliable: true });
+        conn.on("open", () => {
+          statusEl.innerText = "🟡 فەرمان هاتە فرێکرن، کامیرا یێ دهێتە ڤەکرن...";
+          conn.send({ cmd: "WAKE", pin: PIN, facing: facing });
+          pingTimer = setInterval(() => {
+            if (conn && conn.open) conn.send({ cmd: "PING", pin: PIN, facing: facing });
+          }, 4000);
+        });
+        conn.on("data", (d) => {
+          if (d && d.status === "WRONG_PIN") statusEl.innerText = "❌ کۆدێ نهێنی خەلەتە!";
+          if (d && d.status === "CAM_ERR") statusEl.innerText = "❌ خەلەتیا کامیرێ: " + d.msg;
+        });
+        conn.on("close", () => {
+          if (!manualStop) statusEl.innerText = "🔴 گرێدان هاتە بڕین (کلێک ل ڤەکرن بکە)";
+        });
+      });
+
+      peer.on("error", (err) => {
+        statusEl.innerText = "❌ خەلەتی: " + err.type + " (پشتی ٣ چرکەیان دێ هەول دەتەڤە...)";
+        if (!manualStop && err.type === "peer-unavailable") {
+          setTimeout(() => { if (!manualStop) connectCam(); }, 3000);
+        }
+      });
+    }
+
+    function flipCam() {
+      facing = (facing === "environment") ? "user" : "environment";
+      if (conn && conn.open) conn.send({ cmd: "WAKE", pin: PIN, facing: facing });
+    }
+
+    function unmute() {
+      videoEl.muted = false;
+      soundBtn.style.display = "none";
+    }
+
+    function stopTimers() {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    }
+
+    function stopCam() {
+      manualStop = true;
+      stopTimers();
+      if (conn && conn.open) { try { conn.send({ cmd: "STOP", pin: PIN }); } catch (e) {} }
+      videoEl.srcObject = null;
+      statusEl.innerText = "🔴 کامیرا هاتە گرتن";
+      setTimeout(() => {
+        if (peer && !peer.destroyed) { try { peer.destroy(); } catch (e) {} }
+      }, 250);
+    }
+
+    window.addEventListener("load", connectCam);
+    window.addEventListener("beforeunload", stopCam);
+  </script>
+</body>
+</html>
